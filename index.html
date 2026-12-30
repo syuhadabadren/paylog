@@ -127,6 +127,8 @@ button.save:disabled{opacity:.55}
 .backup .bimp{background:var(--bg);position:relative}
 .backup .bimp input{position:absolute;opacity:0;width:1px;height:1px}
 .backup .bmsg{font-size:12.5px;margin:8px 0 0;min-height:1em}
+.backup .zipbtn{width:100%;margin:0 0 8px;background:var(--ink)}
+.sharebtn{margin-top:8px;height:40px;padding:0 14px;border:0;border-radius:10px;background:var(--acc);color:#fff;font:inherit;font-weight:800;font-size:13px}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -157,6 +159,7 @@ button.save:disabled{opacity:.55}
   <section class="card backup">
     <h2><b>💾</b>Backup data</h2>
     <p class="bhint">Semua rekod hanya disimpan dalam phone ini. Buat backup sebulan sekali dan simpan fail backup di tempat lain (contoh WhatsApp sendiri atau komputer).</p>
+    <button type="button" id="bkZip" class="zipbtn">📦 Muat turun semua gambar (ZIP, ikut folder)</button>
     <div class="brow"><button type="button" id="bkExport">Buat backup</button>
     <label class="bimp">Pulihkan backup<input type="file" id="bkImport" accept=".json,application/json"></label></div>
     <p class="bmsg" id="bkMsg"></p>
@@ -273,7 +276,21 @@ button.save:disabled{opacity:.55}
   const urls = {};
   function asBlob(v) { return typeof v === 'string' ? dataUrlToBlob(v) : v; }
   function urlFor(key, v) { if (urls[key]) URL.revokeObjectURL(urls[key]); urls[key] = URL.createObjectURL(asBlob(v)); return urls[key]; }
-  function download(blob, name) {
+  const IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  function canShareFile(f) { try { return !!(navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { return false; } }
+  function offerShare(blob, name) {
+    const f = new File([blob], name, { type: blob.type || 'image/jpeg' });
+    if (!canShareFile(f)) { download(blob, name, true); return; }
+    setTimeout(function () {
+      const m = document.getElementById('msg'); if (!m) return;
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'sharebtn'; b.textContent = '📷 Simpan gambar ke Photos';
+      b.addEventListener('click', function () { navigator.share({ files: [f], title: name }).catch(function () {}); });
+      m.appendChild(document.createElement('br')); m.appendChild(b);
+    }, 60);
+  }
+  function saveImage(blob, name) { if (IOS) offerShare(blob, name); else download(blob, name, true); }
+  function download(blob, name, plain) {
     try {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob); a.download = name;
@@ -289,10 +306,10 @@ button.save:disabled{opacity:.55}
       id: id, created: new Date().toISOString(),
       payDate: rec.payDate, day: rec.day, bill: rec.bill, month: rec.month, year: String(rec.year),
       amount: Number(rec.amount) || 0, payee: rec.payee || '', note: rec.note || '',
-      name: rec.fileName, image: String(rec.image), thumb: String(rec.thumb)
+      name: (/^PayLog_/.test(rec.fileName) ? '' : 'PayLog_') + rec.fileName, image: String(rec.image), thumb: String(rec.thumb)
     };
   }
-  function place(o) { return 'folder Download phone (' + o.name + ')'; }
+  function place(o) { return IOS ? 'Tekan butang di bawah untuk simpan gambar ke Photos' : 'Gambar masuk folder Download (' + o.name + ')'; }
 
   const API = {
     getBills: function () { try { return Promise.resolve(JSON.parse(localStorage.getItem('paylog-bills-saved') || 'null')); } catch (e) { return Promise.resolve(null); } },
@@ -301,13 +318,13 @@ button.save:disabled{opacity:.55}
     saveRecord: function (rec) {
       askPersist();
       const o = makeRecord(rec, uid());
-      return putRec(o).then(function () { download(asBlob(o.image), o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
+      return putRec(o).then(function () { saveImage(asBlob(o.image), o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
     },
     updateRecord: function (oldId, rec) {
       return getRec(oldId).then(function (old) {
         if (!old) throw new Error('Rekod tidak dijumpai');
         const o = makeRecord(rec, oldId); o.created = old.created;
-        return putRec(o).then(function () { download(asBlob(o.image), o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
+        return putRec(o).then(function () { saveImage(asBlob(o.image), o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
       });
     },
     deleteRecord: function (id) { return delRec(id).then(function () { return true; }); },
@@ -346,8 +363,60 @@ button.save:disabled{opacity:.55}
   }
   window.google = { script: { get run() { return runner(); } } };
 
+  // ---- ZIP (tanpa mampatan) dengan folder Tahun / Bulan / Jenis bil ----
+  const BULAN = ['Januari','Februari','Mac','April','Mei','Jun','Julai','Ogos','September','Oktober','November','Disember'];
+  const CRC = (function () { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function makeZip(entries) {
+    const enc = new TextEncoder(), parts = [], central = []; let offset = 0;
+    const now = new Date(), dt = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xFFFF,
+      dd = (((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()) & 0xFFFF;
+    entries.forEach(function (e) {
+      const name = enc.encode(e.path), data = e.data, crc = crc32(data);
+      const h = new DataView(new ArrayBuffer(30));
+      h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+      h.setUint16(10, dt, true); h.setUint16(12, dd, true); h.setUint32(14, crc, true);
+      h.setUint32(18, data.length, true); h.setUint32(22, data.length, true); h.setUint16(26, name.length, true); h.setUint16(28, 0, true);
+      parts.push(new Uint8Array(h.buffer), name, data);
+      const c = new DataView(new ArrayBuffer(46));
+      c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(10, 0, true);
+      c.setUint16(12, dt, true); c.setUint16(14, dd, true); c.setUint32(16, crc, true); c.setUint32(20, data.length, true); c.setUint32(24, data.length, true);
+      c.setUint16(28, name.length, true); c.setUint32(42, offset, true);
+      central.push(new Uint8Array(c.buffer), name);
+      offset += 30 + name.length + data.length;
+    });
+    const csize = central.reduce(function (t, u) { return t + u.length; }, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+    end.setUint32(12, csize, true); end.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [new Uint8Array(end.buffer)]), { type: 'application/zip' });
+  }
+  function bytesOf(v) { const p = String(v).split(','); const bin = atob(p[1] || ''); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+  const clean = function (t) { return String(t || '').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Lain-lain'; };
+
   // ---- Backup dan pulihkan ----
   window.PayLogBackup = {
+    exportZip: function () {
+      return allRecords().then(function (rows) {
+        if (!rows.length) throw new Error('Tiada rekod lagi');
+        const used = {};
+        const entries = rows.map(function (o) {
+          const m = BULAN.indexOf(o.month);
+          const folder = 'PayLog/' + clean(o.year) + '/' + (m >= 0 ? String(m + 1).padStart(2, '0') + ' - ' : '') + clean(o.month) + '/' + clean(o.bill) + '/';
+          let path = folder + clean(o.name), n = 2;
+          while (used[path]) { path = folder + clean(o.name).replace(/(\.jpe?g)?$/i, '_' + (n++) + '.jpg'); }
+          used[path] = 1;
+          const v = o.image; return { path: path, data: typeof v === 'string' ? bytesOf(v) : null, blob: typeof v === 'string' ? null : v };
+        });
+        return Promise.all(entries.map(function (e) { return e.data ? e : e.blob.arrayBuffer().then(function (b) { e.data = new Uint8Array(b); return e; }); }))
+          .then(function (es) {
+            const t = new Date(), pad = function (x) { return String(x).padStart(2, '0'); };
+            const name = 'PayLog-gambar-' + t.getFullYear() + pad(t.getMonth() + 1) + pad(t.getDate()) + '.zip';
+            download(makeZip(es), name, true);
+            return { count: es.length, name: name };
+          });
+      });
+    },
     exportAll: function () {
       return allRecords().then(function (rows) {
         return Promise.all(rows.map(function (o) {
@@ -636,7 +705,7 @@ save.addEventListener("click",()=>{
       resetForm();loadList(true);savedSinceEdit=true;
       save.classList.add("done");save.lastChild.textContent=wasEdit?" Dibetulkan ✓":" Disimpan ✓";
       setTimeout(()=>{save.classList.remove("done");setSaveLabel()},2200);
-      say((wasEdit?'✓ Rekod dibetulkan. Gambar baru dimuat turun ke <b>':'✓ Disimpan. Gambar dimuat turun ke <b>')+String(r.folder).replace(/</g,"&lt;")+'</b>. <a href="'+r.url+'" target="_blank">Lihat</a>',true)})
+      say((wasEdit?'✓ Rekod dibetulkan. <b>':'✓ Disimpan. <b>')+String(r.folder).replace(/</g,"&lt;")+'</b>. <a href="'+r.url+'" target="_blank">Lihat</a>',true)})
     .withFailureHandler(e=>{save.disabled=false;say("Gagal simpan: "+(e&&e.message?e.message:"cuba lagi"))})
     [wasEdit?"updateRecord":"saveRecord"](...(wasEdit?[editing.fileId,rec]:[rec]));
 });
@@ -819,6 +888,8 @@ document.addEventListener("visibilitychange",()=>{if(document.visibilityState===
 // ---- Backup ----
 $("bkExport").addEventListener("click",()=>{const m=$("bkMsg");m.textContent="Menyediakan backup...";
   PayLogBackup.exportAll().then(r=>{m.textContent="✓ "+r.count+" rekod dibackup ke fail "+r.name+" (folder Download). Simpan fail ni di tempat lain."}).catch(e=>{m.textContent="Gagal backup: "+(e&&e.message?e.message:"")})});
+$("bkZip").addEventListener("click",()=>{const m=$("bkMsg");m.textContent="Menyediakan ZIP...";
+  PayLogBackup.exportZip().then(r=>{m.textContent="✓ "+r.count+" gambar dalam "+r.name+" (folder Download). Buka fail ZIP tu untuk lihat folder Tahun, Bulan dan Jenis bil."}).catch(e=>{m.textContent="Gagal: "+(e&&e.message?e.message:"")})});
 $("bkImport").addEventListener("change",()=>{const f=$("bkImport").files&&$("bkImport").files[0];if(!f)return;const m=$("bkMsg");m.textContent="Memulihkan...";
   PayLogBackup.importFile(f).then(r=>{$("bkImport").value="";m.textContent="✓ "+r.added+" rekod dipulihkan"+(r.skipped?", "+r.skipped+" dah sedia ada":"")+".";listLoaded=false;loadList()}).catch(e=>{$("bkImport").value="";m.textContent="Gagal: "+(e&&e.message?e.message:"")})});
 

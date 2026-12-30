@@ -1,5 +1,5 @@
 // Simpan fail app dalam phone supaya PayLog boleh dibuka tanpa internet
-const CACHE = 'paylog-offline-v2';
+const CACHE = 'paylog-offline-v3';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
