@@ -239,7 +239,7 @@ button.save:disabled{opacity:.55}
       const r = indexedDB.open(DB_NAME, 1);
       r.onupgradeneeded = function () { r.result.createObjectStore(STORE, { keyPath: 'id' }); };
       r.onsuccess = function () { ok(r.result); };
-      r.onerror = function () { no(r.error || new Error('Storan phone tidak dapat dibuka')); };
+      r.onerror = function () { no(new Error('Storan phone tidak dapat dibuka' + (r.error ? ' (' + r.error.name + ')' : '') + '. Jika guna tab Private, buka dalam tab biasa.')); };
     });
     return dbp;
   }
@@ -250,7 +250,8 @@ button.save:disabled{opacity:.55}
         let out;
         Promise.resolve(fn(st)).then(function (v) { out = v; });
         t.oncomplete = function () { ok(out); };
-        t.onerror = function () { no(t.error || new Error('Gagal simpan dalam phone')); };
+        t.onerror = function () { const e = t.error; no(new Error('Gagal simpan dalam phone' + (e ? ' (' + (e.name || '') + (e.message ? ': ' + e.message : '') + ')' : ''))); };
+        t.onabort = function () { const e = t.error; no(new Error('Gagal simpan dalam phone' + (e ? ' (' + (e.name || '') + ')' : ' (dibatalkan)'))); };
       });
     });
   }
@@ -270,7 +271,8 @@ button.save:disabled{opacity:.55}
     return new Promise(function (ok, no) { const r = new FileReader(); r.onload = function () { ok(r.result); }; r.onerror = no; r.readAsDataURL(b); });
   }
   const urls = {};
-  function urlFor(key, blob) { if (urls[key]) URL.revokeObjectURL(urls[key]); urls[key] = URL.createObjectURL(blob); return urls[key]; }
+  function asBlob(v) { return typeof v === 'string' ? dataUrlToBlob(v) : v; }
+  function urlFor(key, v) { if (urls[key]) URL.revokeObjectURL(urls[key]); urls[key] = URL.createObjectURL(asBlob(v)); return urls[key]; }
   function download(blob, name) {
     try {
       const a = document.createElement('a');
@@ -287,7 +289,7 @@ button.save:disabled{opacity:.55}
       id: id, created: new Date().toISOString(),
       payDate: rec.payDate, day: rec.day, bill: rec.bill, month: rec.month, year: String(rec.year),
       amount: Number(rec.amount) || 0, payee: rec.payee || '', note: rec.note || '',
-      name: rec.fileName, image: dataUrlToBlob(rec.image), thumb: dataUrlToBlob(rec.thumb)
+      name: rec.fileName, image: String(rec.image), thumb: String(rec.thumb)
     };
   }
   function place(o) { return 'folder Download phone (' + o.name + ')'; }
@@ -299,13 +301,13 @@ button.save:disabled{opacity:.55}
     saveRecord: function (rec) {
       askPersist();
       const o = makeRecord(rec, uid());
-      return putRec(o).then(function () { download(o.image, o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
+      return putRec(o).then(function () { download(asBlob(o.image), o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
     },
     updateRecord: function (oldId, rec) {
       return getRec(oldId).then(function (old) {
         if (!old) throw new Error('Rekod tidak dijumpai');
         const o = makeRecord(rec, oldId); o.created = old.created;
-        return putRec(o).then(function () { download(o.image, o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
+        return putRec(o).then(function () { download(asBlob(o.image), o.name); return { name: o.name, url: urlFor('img' + o.id, o.image), folder: place(o) }; });
       });
     },
     deleteRecord: function (id) { return delRec(id).then(function () { return true; }); },
@@ -349,7 +351,7 @@ button.save:disabled{opacity:.55}
     exportAll: function () {
       return allRecords().then(function (rows) {
         return Promise.all(rows.map(function (o) {
-          return Promise.all([blobToDataUrl(o.image), blobToDataUrl(o.thumb)]).then(function (d) {
+          return Promise.all([typeof o.image === 'string' ? o.image : blobToDataUrl(o.image), typeof o.thumb === 'string' ? o.thumb : blobToDataUrl(o.thumb)]).then(function (d) {
             const c = Object.assign({}, o); c.image = d[0]; c.thumb = d[1]; return c;
           });
         })).then(function (recs) {
@@ -370,7 +372,7 @@ button.save:disabled{opacity:.55}
           const ids = {}; have.forEach(function (o) { ids[o.id] = 1; });
           const add = data.records.filter(function (o) { return o && o.id && !ids[o.id]; });
           return tx('readwrite', function (st) {
-            add.forEach(function (o) { const c = Object.assign({}, o); c.image = dataUrlToBlob(o.image); c.thumb = dataUrlToBlob(o.thumb); st.put(c); });
+            add.forEach(function (o) { const c = Object.assign({}, o); c.image = String(o.image); c.thumb = String(o.thumb); st.put(c); });
           }).then(function () {
             if (Array.isArray(data.bills) && data.bills.length && !localStorage.getItem('paylog-bills-saved')) localStorage.setItem('paylog-bills-saved', JSON.stringify(data.bills));
             askPersist();
